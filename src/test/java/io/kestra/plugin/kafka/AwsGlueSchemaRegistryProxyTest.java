@@ -174,6 +174,22 @@ class AwsGlueSchemaRegistryProxyTest {
     }
 
     @Test
+    void directTypeWithAnAddressIsRejected() {
+        var registry = AwsGlueSchemaRegistry.builder()
+            .type(AwsGlueSchemaRegistry.class.getName())
+            .region(Property.ofValue("eu-west-1"))
+            .proxy(ProxyConfiguration.builder()
+                .address(Property.ofValue("localhost"))
+                .port(Property.ofValue(3128))
+                .build())
+            .build();
+
+        var runContext = runContextFactory.of();
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> registry.getSerializer(runContext, SerdeType.AVRO)).getMessage().contains("proxy.type: HTTP"));
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> registry.getDeserializer(runContext, SerdeType.AVRO)).getMessage().contains("proxy.type: HTTP"));
+    }
+
+    @Test
     void missingAddressIsRejected() {
         var registry = AwsGlueSchemaRegistry.builder()
             .type(AwsGlueSchemaRegistry.class.getName())

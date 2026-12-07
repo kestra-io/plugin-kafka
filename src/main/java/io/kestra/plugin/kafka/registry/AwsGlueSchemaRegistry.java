@@ -133,7 +133,7 @@ public class AwsGlueSchemaRegistry extends SchemaRegistryVendor {
         title = "HTTP proxy for the AWS Glue Schema Registry API calls",
         description = """
             Routes the Glue API calls of both the serializer and the deserializer through an HTTP proxy.
-            Set `type: HTTP` to enable it: the default type is `DIRECT`, which means no proxy. `SOCKS` is rejected. When `username` and `password` \
+            `type: HTTP` is required: the default type is `DIRECT`, which means no proxy and is rejected when an `address` is set. `SOCKS` is rejected. When `username` and `password` \
             are both set, they are sent as Basic authentication. An explicit proxy takes precedence over the JVM and \
             environment proxy settings.
             Calls made by the default AWS credentials chain (for example STS or web identity) when no `accessKey` and \
@@ -259,8 +259,11 @@ public class AwsGlueSchemaRegistry extends SchemaRegistryVendor {
         var rType = runContext.render(this.proxy.getType()).as(Proxy.Type.class).orElse(Proxy.Type.DIRECT);
         switch (rType) {
             case DIRECT -> {
-                if (this.proxy.getAddress() != null) {
-                    runContext.logger().warn("schemaRegistryVendor.proxy: `type` is DIRECT (the default), so no proxy is used for AWS Glue; set `type: HTTP` to route through the proxy");
+                var rDirectAddress = runContext.render(this.proxy.getAddress()).as(String.class).orElse(null);
+                if (rDirectAddress != null && !rDirectAddress.isBlank()) {
+                    throw new IllegalArgumentException(
+                        "schemaRegistryVendor.proxy.address is set but proxy.type is DIRECT (the default); set proxy.type: HTTP to use the proxy"
+                    );
                 }
                 return Optional.empty();
             }
