@@ -25,6 +25,7 @@ import java.util.Map;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.matching;
+import static com.github.tomakehurst.wiremock.client.WireMock.moreThanOrExactly;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
@@ -205,6 +206,7 @@ class AwsGlueSchemaRegistryProxyTest {
 
         assertThrows(RuntimeException.class, () -> serializer.serialize("topic", record(SCHEMA_JSON)));
 
+        proxy.verify(moreThanOrExactly(1), postRequestedFor(urlEqualTo("/")).withoutHeader("Proxy-Authorization"));
         proxy.verify(0, postRequestedFor(urlEqualTo("/")).withHeader("Proxy-Authorization", matching(".*")));
         serializer.close();
     }
