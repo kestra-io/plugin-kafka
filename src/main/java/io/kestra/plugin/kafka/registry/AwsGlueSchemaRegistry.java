@@ -36,6 +36,7 @@ import software.amazon.awssdk.utils.AttributeMap;
 
 import java.net.Proxy;
 import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -285,10 +286,18 @@ public class AwsGlueSchemaRegistry extends SchemaRegistryVendor {
         var hasCredentials = rUsername != null && rPassword != null;
 
         return Optional.of(new ProxySettings(
-            URI.create("http://" + rAddress + ":" + rPort),
+            proxyEndpoint(rAddress, rPort),
             hasCredentials ? rUsername : null,
             hasCredentials ? rPassword : null
         ));
+    }
+
+    static URI proxyEndpoint(String address, int port) {
+        try {
+            return new URI("http", null, address, port, null, null, null);
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("schemaRegistryVendor.proxy.address is not a valid host name or IP address", e);
+        }
     }
 
     private static SdkHttpClient buildHttpClient(ProxySettings settings) {

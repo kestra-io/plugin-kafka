@@ -4,6 +4,7 @@ import com.github.tomakehurst.wiremock.WireMockServer;
 import io.kestra.core.http.client.configurations.ProxyConfiguration;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
+import io.kestra.core.runners.RunContext;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.plugin.kafka.registry.AwsGlueSchemaRegistry;
 import io.kestra.plugin.kafka.serdes.SerdeType;
@@ -23,6 +24,7 @@ import java.util.Map;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.matching;
 import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
@@ -102,7 +104,12 @@ class AwsGlueSchemaRegistryProxyTest {
 
     @SuppressWarnings("unchecked")
     private Serializer<Object> serializer(AwsGlueSchemaRegistry registry) throws Exception {
-        var serializer = (Serializer<Object>) registry.getSerializer(runContextFactory.of(), SerdeType.AVRO);
+        return serializer(registry, runContextFactory.of());
+    }
+
+    @SuppressWarnings("unchecked")
+    private Serializer<Object> serializer(AwsGlueSchemaRegistry registry, RunContext runContext) throws Exception {
+        var serializer = (Serializer<Object>) registry.getSerializer(runContext, SerdeType.AVRO);
         serializer.configure(SERDE_CONFIG, false);
         return serializer;
     }
@@ -111,6 +118,14 @@ class AwsGlueSchemaRegistryProxyTest {
         var deserializer = registry.getDeserializer(runContextFactory.of(), SerdeType.AVRO);
         deserializer.configure(Map.of("avroRecordType", "GENERIC_RECORD"), false);
         return deserializer;
+    }
+
+    private static String causeChain(Throwable exception) {
+        var chain = new StringBuilder();
+        for (Throwable t = exception; t != null; t = t.getCause()) {
+            chain.append(t).append('\n');
+        }
+        return chain.toString();
     }
 
     private static GenericData.Record record(String json) {
@@ -142,17 +157,67 @@ class AwsGlueSchemaRegistryProxyTest {
     }
 
     @Test
+    void proxyFieldsAreRenderedFromExpressions() throws Exception {
+        var registry = AwsGlueSchemaRegistry.builder()
+            .type(AwsGlueSchemaRegistry.class.getName())
+            .region(Property.ofValue("eu-west-1"))
+            .endpoint(Property.ofValue("http://glue.invalid"))
+            .accessKey(Property.ofValue("dummy"))
+            .secretKey(Property.ofValue("dummy"))
+            .proxy(ProxyConfiguration.builder()
+                .type(Property.ofExpression("{{ proxyType }}"))
+                .address(Property.ofExpression("{{ proxyHost }}"))
+                .port(Property.ofExpression("{{ proxyPort }}"))
+                .username(Property.ofExpression("{{ proxyUser }}"))
+                .password(Property.ofExpression("{{ proxyPass }}"))
+                .build())
+            .build();
+        var runContext = runContextFactory.of(Map.of(
+            "proxyType", "HTTP",
+            "proxyHost", "localhost",
+            "proxyPort", proxy.port(),
+            "proxyUser", USER,
+            "proxyPass", PASSWORD
+        ));
+
+        var serializer = serializer(registry, runContext);
+
+        assertNotNull(serializer.serialize("topic", record(SCHEMA_JSON)));
+        serializer.close();
+    }
+
+    @Test
+    void usernameWithoutPasswordSendsNoProxyAuthorization() throws Exception {
+        var noPassword = AwsGlueSchemaRegistry.builder()
+            .type(AwsGlueSchemaRegistry.class.getName())
+            .region(Property.ofValue("eu-west-1"))
+            .endpoint(Property.ofValue("http://glue.invalid"))
+            .accessKey(Property.ofValue("dummy"))
+            .secretKey(Property.ofValue("dummy"))
+            .proxy(ProxyConfiguration.builder()
+                .type(Property.ofValue(Proxy.Type.HTTP))
+                .address(Property.ofValue("localhost"))
+                .port(Property.ofValue(proxy.port()))
+                .username(Property.ofValue(USER))
+                .build())
+            .build();
+        var serializer = serializer(noPassword);
+
+        assertThrows(RuntimeException.class, () -> serializer.serialize("topic", record(SCHEMA_JSON)));
+
+        proxy.verify(0, postRequestedFor(urlEqualTo("/")).withHeader("Proxy-Authorization", matching(".*")));
+        serializer.close();
+    }
+
+    @Test
     void wrongPasswordFailsWithoutLeakingIt() throws Exception {
         var serializer = serializer(registry("wrong-password-value"));
 
         var exception = assertThrows(RuntimeException.class, () -> serializer.serialize("topic", record(SCHEMA_JSON)));
 
-        var chain = new StringBuilder();
-        for (Throwable t = exception; t != null; t = t.getCause()) {
-            chain.append(t).append('\n');
-        }
-        assertFalse(chain.toString().contains("wrong-password-value"));
-        assertFalse(chain.toString().contains(PASSWORD));
+        var chain = causeChain(exception);
+        assertFalse(chain.contains("wrong-password-value"));
+        assertFalse(chain.contains(PASSWORD));
         serializer.close();
     }
 
@@ -209,7 +274,12 @@ class AwsGlueSchemaRegistryProxyTest {
 
         serializer.close();
 
-        assertThrows(RuntimeException.class, () -> serializer.serialize("topic", record(SCHEMA_JSON.replace("twitter_schema", "third_schema"))));
+        var requestsBefore = proxy.getAllServeEvents().size();
+
+        var exception = assertThrows(RuntimeException.class, () -> serializer.serialize("topic", record(SCHEMA_JSON.replace("twitter_schema", "third_schema"))));
+
+        assertTrue(causeChain(exception).contains("Connection pool shut down"), causeChain(exception));
+        assertEquals(requestsBefore, proxy.getAllServeEvents().size());
     }
 
     @Test
@@ -227,6 +297,11 @@ class AwsGlueSchemaRegistryProxyTest {
         // an unseen schema version id bypasses the facade cache and needs a Glue call
         var unseen = bytes.clone();
         unseen[17] = (byte) (unseen[17] + 1);
-        assertThrows(RuntimeException.class, () -> deserializer.deserialize("topic", unseen));
+        var requestsBefore = proxy.getAllServeEvents().size();
+
+        var exception = assertThrows(RuntimeException.class, () -> deserializer.deserialize("topic", unseen));
+
+        assertTrue(causeChain(exception).contains("Connection pool shut down"), causeChain(exception));
+        assertEquals(requestsBefore, proxy.getAllServeEvents().size());
     }
 }
