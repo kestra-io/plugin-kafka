@@ -54,26 +54,83 @@ dependencies {
     compileOnly group: "io.kestra", name: "core", version: kestraVersion
 
     // libs included in the final jar
-    api group: "org.apache.kafka", name: "kafka-clients", version: "4.4.0" // we don't want to be linked to the platform BOM here (Kestra EE uses Kafka internally)
-    api group: "io.confluent", name: "kafka-schema-registry-client", version: confluentVersion
-    api group: "io.confluent", name: "kafka-avro-serializer", version: confluentVersion
-    api group: "io.confluent", name: "kafka-protobuf-serializer", version: confluentVersion
+    // Always loaded from core by PluginClassLoader. Excluded per dependency to keep them on the test classpath.
+    def excludeProvidedByCore = { dependency ->
+        dependency.exclude group: 'com.fasterxml.jackson.core'
+        dependency.exclude group: 'io.netty'
+        dependency.exclude group: 'org.slf4j', module: 'slf4j-api'
+        dependency.exclude group: 'org.reactivestreams', module: 'reactive-streams'
+        dependency.exclude group: 'io.swagger.core.v3', module: 'swagger-annotations'
+    }
+    // Only needed by async AWS clients, which neither the Glue serde nor MSK IAM uses.
+    def excludeAsyncAwsClient = { dependency ->
+        dependency.exclude group: 'software.amazon.awssdk', module: 'netty-nio-client'
+    }
+    // Only reached by Protobuf code generation and Glue Protobuf schemas; recheck when fixing the Protobuf serde.
+    def excludeCodeGeneration = { dependency ->
+        dependency.exclude group: 'org.jetbrains.kotlin', module: 'kotlin-reflect'
+        dependency.exclude group: 'com.squareup', module: 'kotlinpoet'
+        dependency.exclude group: 'com.squareup', module: 'kotlinpoet-jvm'
+        dependency.exclude group: 'com.palantir.javapoet'
+    }
+
+    api (group: "org.apache.kafka", name: "kafka-clients", version: "4.4.0") { // we don't want to be linked to the platform BOM here (Kestra EE uses Kafka internally)
+        excludeProvidedByCore(delegate)
+    }
+    api (group: "io.confluent", name: "kafka-schema-registry-client", version: confluentVersion) {
+        excludeProvidedByCore(delegate)
+    }
+    api (group: "io.confluent", name: "kafka-avro-serializer", version: confluentVersion) {
+        excludeProvidedByCore(delegate)
+    }
+    api (group: "io.confluent", name: "kafka-protobuf-serializer", version: confluentVersion) {
+        excludeProvidedByCore(delegate)
+        excludeCodeGeneration(delegate)
+    }
     api (group: "io.confluent", name: "kafka-json-serializer", version: confluentVersion) {
+        excludeProvidedByCore(delegate)
         // excluded from the driver and included manually after to take the version from the platform
-        exclude group: 'com.fasterxml.jackson.core'
         exclude group: 'com.fasterxml.jackson.datatype'
         exclude group: 'com.fasterxml.jackson.module'
     }
-    implementation 'com.fasterxml.jackson.core:jackson-databind'
-    implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jdk8'
-    implementation 'com.fasterxml.jackson.datatype:jackson-datatype-jsr310'
-    implementation 'com.fasterxml.jackson.module:jackson-module-parameter-names'
-    api group: 'software.amazon.msk', name: 'aws-msk-iam-auth', version: '2.4.0'
+    compileOnly 'com.fasterxml.jackson.core:jackson-databind'
+    implementation ('com.fasterxml.jackson.datatype:jackson-datatype-jdk8') {
+        excludeProvidedByCore(delegate)
+    }
+    implementation ('com.fasterxml.jackson.datatype:jackson-datatype-jsr310') {
+        excludeProvidedByCore(delegate)
+    }
+    implementation ('com.fasterxml.jackson.module:jackson-module-parameter-names') {
+        excludeProvidedByCore(delegate)
+    }
+    api (group: 'software.amazon.msk', name: 'aws-msk-iam-auth', version: '2.4.0') {
+        excludeProvidedByCore(delegate)
+        excludeAsyncAwsClient(delegate)
+    }
 
-    implementation 'software.amazon.glue:schema-registry-serde:3.0.1'
-    implementation 'software.amazon.awssdk:apache-client'
-    // CVE-2022-36944: schema-registry-serde pulls scala-library 2.13.1 (via mbknor-jackson-jsonschema_2.13) and the Kestra platform does not pin it
-    implementation 'org.scala-lang:scala-library:3.10.1'
+    // Glue is Avro only here, but keep commons-collections4: the AVRO deserializer needs it for JSON Schema records.
+    implementation ('software.amazon.glue:schema-registry-serde:3.0.1') {
+        excludeProvidedByCore(delegate)
+        excludeAsyncAwsClient(delegate)
+        exclude group: 'org.scala-lang'
+        exclude group: 'com.kjetland'
+        excludeCodeGeneration(delegate)
+        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-scripting-compiler-embeddable'
+        exclude group: 'org.jetbrains.kotlin', module: 'kotlin-scripting-compiler-impl-embeddable'
+        exclude group: 'com.squareup.wire', module: 'wire-compiler'
+        exclude group: 'com.squareup.okio', module: 'okio-fakefilesystem'
+        exclude group: 'com.google.jimfs'
+        exclude group: 'io.github.classgraph'
+        exclude group: 'com.github.erosb'
+    }
+    implementation ('software.amazon.awssdk:apache-client') {
+        excludeProvidedByCore(delegate)
+    }
+
+    constraints {
+        // 1.2 has no SLF4J support, which would hide HttpClient 4 logs from Logback.
+        implementation 'commons-logging:commons-logging:1.3.2'
+    }
 }
 
 
@@ -217,6 +274,49 @@ jar {
 shadowJar {
     archiveClassifier.set(null)
     mergeServiceFiles()
+
+    // zstd, snappy and lz4 natives for architectures Kestra is not run on. Linux x86_64/aarch64, macOS and 64-bit Windows stay.
+    exclude 'aix/**'
+    exclude 'freebsd/**'
+    exclude 'linux/arm/**'
+    exclude 'linux/i386/**'
+    exclude 'linux/loongarch64/**'
+    exclude 'linux/mips64/**'
+    exclude 'linux/ppc64/**'
+    exclude 'linux/ppc64le/**'
+    exclude 'linux/riscv64/**'
+    exclude 'linux/s390x/**'
+    exclude 'win/x86/**'
+    exclude 'net/jpountz/util/linux/i386/**'
+    exclude 'net/jpountz/util/linux/ppc64le/**'
+    exclude 'net/jpountz/util/linux/riscv64/**'
+    exclude 'net/jpountz/util/linux/s390x/**'
+    exclude 'org/xerial/snappy/native/AIX/**'
+    exclude 'org/xerial/snappy/native/FreeBSD/**'
+    exclude 'org/xerial/snappy/native/SunOS/**'
+    exclude 'org/xerial/snappy/native/Linux/android-aarch64/**'
+    exclude 'org/xerial/snappy/native/Linux/android-arm/**'
+    exclude 'org/xerial/snappy/native/Linux/arm/**'
+    exclude 'org/xerial/snappy/native/Linux/armv6/**'
+    exclude 'org/xerial/snappy/native/Linux/armv7/**'
+    exclude 'org/xerial/snappy/native/Linux/loongarch64/**'
+    exclude 'org/xerial/snappy/native/Linux/ppc/**'
+    exclude 'org/xerial/snappy/native/Linux/ppc64/**'
+    exclude 'org/xerial/snappy/native/Linux/ppc64le/**'
+    exclude 'org/xerial/snappy/native/Linux/riscv64/**'
+    exclude 'org/xerial/snappy/native/Linux/s390x/**'
+    exclude 'org/xerial/snappy/native/Linux/x86/**'
+    exclude 'org/xerial/snappy/native/Windows/x86/**'
+
+    // Google API protos (from proto-google-common-protos) that no schema serde refers to.
+    exclude 'com/google/apps/**'
+    exclude 'com/google/cloud/**'
+    exclude 'com/google/geo/**'
+    exclude 'com/google/shopping/**'
+    exclude 'google/apps/**'
+    exclude 'google/cloud/**'
+    exclude 'google/geo/**'
+    exclude 'google/shopping/**'
 }
 
 
