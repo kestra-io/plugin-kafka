@@ -17,9 +17,13 @@ import jakarta.inject.Inject;
 import org.apache.avro.Schema;
 import org.apache.avro.generic.GenericData;
 import org.apache.avro.generic.GenericRecord;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.errors.RecordTooLargeException;
 import org.apache.kafka.common.errors.SerializationException;
 import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
+import org.apache.kafka.common.serialization.StringSerializer;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -1007,6 +1011,78 @@ public class KafkaTest {
             Consume.Output consumeOutput = consume.run(runContext);
             assertThat(consumeOutput.getMessagesCount(), is(1));
 
+        } finally {
+            glueMock.stop();
+        }
+    }
+
+    @Test
+    void consumeGlueJsonSchemaRecordWithAvroDeserializer() throws Exception {
+        var glueMock = new WireMockServer(8086);
+        glueMock.start();
+
+        try {
+            // Stub for the schema version lookup: the record refers to a JSON Schema, not an Avro one.
+            glueMock.stubFor(post(anyUrl())
+                .willReturn(aResponse()
+                    .withStatus(200)
+                    .withBody("""
+                        {
+                          "SchemaVersionId": "22222222-2222-2222-2222-222222222222",
+                          "SchemaArn": "arn:aws:glue:eu-west-1:123456789012:schema/test-registry/tweet",
+                          "DataFormat": "JSON",
+                          "Status": "AVAILABLE",
+                          "SchemaDefinition": "{\\"$schema\\":\\"http://json-schema.org/draft-07/schema#\\",\\"type\\":\\"object\\",\\"properties\\":{\\"username\\":{\\"type\\":\\"string\\"}}}"
+                        }
+                        """)));
+
+            var topic = "test_" + IdUtils.create();
+
+            // Glue wire format: header version 3, no compression, schema version id, then the payload.
+            var payload = "{\"username\":\"bob\"}".getBytes(UTF_8);
+            var schemaVersionId = UUID.fromString("22222222-2222-2222-2222-222222222222");
+            var value = ByteBuffer.allocate(18 + payload.length)
+                .put((byte) 3)
+                .put((byte) 0)
+                .putLong(schemaVersionId.getMostSignificantBits())
+                .putLong(schemaVersionId.getLeastSignificantBits())
+                .put(payload)
+                .array();
+
+            try (var producer = new KafkaProducer<String, byte[]>(
+                Map.of("bootstrap.servers", this.bootstrap), new StringSerializer(), new ByteArraySerializer()
+            )) {
+                producer.send(new ProducerRecord<>(topic, "abc", value)).get();
+            }
+
+            var consume = Consume.builder()
+                .id("consume")
+                .type(Consume.class.getName())
+                .topic(topic)
+                .groupId(Property.ofValue("test-" + IdUtils.create()))
+                .properties(Property.ofValue(Map.of(
+                    "bootstrap.servers", this.bootstrap,
+                    "auto.offset.reset", "earliest"
+                )))
+                .valueDeserializer(Property.ofValue(SerdeType.AVRO))
+                .schemaRegistryVendor(AwsGlueSchemaRegistry.builder()
+                    .type(AwsGlueSchemaRegistry.class.getName())
+                    .region(Property.ofValue("eu-west-1"))
+                    .endpoint(Property.ofValue("http://localhost:8086"))
+                    .accessKey(Property.ofValue("dummy"))
+                    .secretKey(Property.ofValue("dummy"))
+                    .build())
+                .build();
+
+            var runContext = runContextFactory.of();
+            var output = consume.run(runContext);
+
+            assertThat(output.getMessagesCount(), is(1));
+            var records = FileSerde.readAll(
+                new BufferedInputStream(runContext.storage().getFile(output.getUri()), FileSerde.BUFFER_SIZE),
+                Map.class
+            ).collectList().block();
+            assertThat(records.getFirst().get("value").toString(), containsString("bob"));
         } finally {
             glueMock.stop();
         }
