@@ -54,8 +54,7 @@ dependencies {
     compileOnly group: "io.kestra", name: "core", version: kestraVersion
 
     // libs included in the final jar
-    // Core's PluginClassLoader always loads these from the parent, so bundled copies are dead weight.
-    // Exclusions are per dependency: a configuration-wide rule would also strip them from the test classpath through core.
+    // Always loaded from core by PluginClassLoader. Excluded per dependency to keep them on the test classpath.
     def excludeProvidedByCore = { dependency ->
         dependency.exclude group: 'com.fasterxml.jackson.core'
         dependency.exclude group: 'io.netty'
@@ -67,7 +66,7 @@ dependencies {
     def excludeAsyncAwsClient = { dependency ->
         dependency.exclude group: 'software.amazon.awssdk', module: 'netty-nio-client'
     }
-    // Only used to generate code from Protobuf schemas.
+    // Only reached by Protobuf code generation and Glue Protobuf schemas; recheck when fixing the Protobuf serde.
     def excludeCodeGeneration = { dependency ->
         dependency.exclude group: 'org.jetbrains.kotlin', module: 'kotlin-reflect'
         dependency.exclude group: 'com.squareup', module: 'kotlinpoet'
@@ -109,8 +108,7 @@ dependencies {
         excludeAsyncAwsClient(delegate)
     }
 
-    // The plugin only supports Avro with Glue: most of what follows serves Glue's JSON Schema and Protobuf support.
-    // commons-collections4 must stay: reading a Glue JSON Schema record with the AVRO deserializer needs it.
+    // Glue is Avro only here, but keep commons-collections4: the AVRO deserializer needs it for JSON Schema records.
     implementation ('software.amazon.glue:schema-registry-serde:3.0.1') {
         excludeProvidedByCore(delegate)
         excludeAsyncAwsClient(delegate)
@@ -127,6 +125,11 @@ dependencies {
     }
     implementation ('software.amazon.awssdk:apache-client') {
         excludeProvidedByCore(delegate)
+    }
+
+    constraints {
+        // 1.2 has no SLF4J support, which would hide HttpClient 4 logs from Logback.
+        implementation 'commons-logging:commons-logging:1.3.2'
     }
 }
 
