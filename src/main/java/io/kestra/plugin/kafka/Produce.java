@@ -318,13 +318,11 @@ public class Produce extends AbstractKafkaConnection implements RunnableTask<Pro
         Object value;
         String topic;
 
-        map = runContext.render(map);
-
         key = map.get("key");
         value = map.get("value");
 
         if (map.containsKey("topic")) {
-            topic = runContext.render((String) map.get("topic"));
+            topic = (String) map.get("topic");
         } else {
             topic = runContext.render(this.topic).as(String.class).orElse(null);
         }
